@@ -74,4 +74,5 @@ Practical aspects for contributing can be found in the guide [here](https://gith
 
 ## Citing `cooltools`
 
-Open2C*, Nezar Abdennur*, Sameer Abraham, Geoffrey Fudenberg*, Ilya M. Flyamer*, Aleksandra A. Galitsyna*, Anton Goloborodko*, Maxim Imakaev, Betul A. Oksuz, and Sergey V. Venev*. “Cooltools: Enabling High-Resolution Hi-C Analysis in Python.” bioRxiv, November 1, 2022. https://doi.org/10.1101/2022.10.31.514564.
+Open2C*, Nezar Abdennur*, Sameer Abraham, Geoffrey Fudenberg*, Ilya M. Flyamer*, Aleksandra A. Galitsyna*, Anton Goloborodko*, Maxim Imakaev, Betul A. Oksuz, and Sergey V. Venev*. “Cooltools: Enabling High-Resolution Hi-C Analysis in Python.” PLOS Computational Biology. 2024 May 6;20(5):e1012067. [https://doi.org/10.1101/2022.10.31.514564.
+](https://doi.org/10.1371/journal.pcbi.1012067)
