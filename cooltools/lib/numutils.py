@@ -301,9 +301,9 @@ def MAD(arr, axis=None, has_nans=False):
     """
 
     if has_nans:
-        return np.nanmedian(np.abs(arr - np.nanmedian(arr, axis)), axis)
+        return np.nanmedian(np.abs(arr - np.nanmedian(arr, axis, keepdims=True)), axis)
     else:
-        return np.median(np.abs(arr - np.median(arr, axis)), axis)
+        return np.median(np.abs(arr - np.median(arr, axis, keepdims=True)), axis)
 
 
 def COMED(xs, ys, has_nans=False):
