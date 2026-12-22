@@ -4,6 +4,7 @@
 
 ### Bug fixes
 * `sample` works on older coolers whose pixels aren't sorted within each row
+* `coverage(use_lock=True)` with several forked processes shares its lock again with cooler 0.12
 
 ### Maintenance
 * Support for pandas 3 and cooler 0.12

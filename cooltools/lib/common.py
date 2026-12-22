@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 import bioframe
 from multiprocessing import Pool
+import cooler.parallel
 from functools import wraps
 import logging
 
@@ -552,6 +553,9 @@ def pool_decorator(func):
         if "nproc" in kwargs.keys():
             if kwargs["nproc"] > 1:
                 logging.info(f"creating a Pool of {kwargs['nproc']} workers")
+                # Recent versions of cooler create this lock on first access: do it
+                # before forking, so that the workers share it (see `use_lock`)
+                cooler.parallel.lock
                 pool = Pool(kwargs["nproc"])
                 mymap = pool.imap
             else:
