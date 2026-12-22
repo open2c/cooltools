@@ -284,7 +284,7 @@ def slice_sorted(arr, lo, hi):
     return arr[np.searchsorted(arr, lo) : np.searchsorted(arr, hi)]
 
 
-def MAD(arr, axis=None, has_nans=False):
+def MAD(arr, axis=None, has_nans=False, keepdims=False):
     """Calculate the Median Absolute Deviation from the median.
 
     Parameters
@@ -298,12 +298,17 @@ def MAD(arr, axis=None, has_nans=False):
 
     has_nans : bool
         If True, use the slower NaN-aware method to calculate medians.
+
+    keepdims : bool
+        Keep reduced axes as dimensions of size one for broadcasting.
     """
 
     if has_nans:
-        return np.nanmedian(np.abs(arr - np.nanmedian(arr, axis)), axis)
+        center = np.nanmedian(arr, axis, keepdims=True)
+        return np.nanmedian(np.abs(arr - center), axis, keepdims=keepdims)
     else:
-        return np.median(np.abs(arr - np.median(arr, axis)), axis)
+        center = np.median(arr, axis, keepdims=True)
+        return np.median(np.abs(arr - center), axis, keepdims=keepdims)
 
 
 def COMED(xs, ys, has_nans=False):
@@ -376,18 +381,18 @@ def normalize_score(arr, norm="z", axis=None, has_nans=True):
 
     if norm == "z":
         if has_nans:
-            norm_arr -= np.nanmean(norm_arr, axis=axis)
-            norm_arr /= np.nanstd(norm_arr, axis=axis)
+            norm_arr -= np.nanmean(norm_arr, axis=axis, keepdims=True)
+            norm_arr /= np.nanstd(norm_arr, axis=axis, keepdims=True)
         else:
-            norm_arr -= np.mean(norm_arr, axis=axis)
-            norm_arr /= np.std(norm_arr, axis=axis)
+            norm_arr -= np.mean(norm_arr, axis=axis, keepdims=True)
+            norm_arr /= np.std(norm_arr, axis=axis, keepdims=True)
 
     elif norm == "mad" or norm == "madz":
         if has_nans:
-            norm_arr -= np.nanmedian(norm_arr, axis=axis)
+            norm_arr -= np.nanmedian(norm_arr, axis=axis, keepdims=True)
         else:
-            norm_arr -= np.median(norm_arr, axis=axis)
-        norm_arr /= MAD(norm_arr, axis=axis, has_nans=has_nans)
+            norm_arr -= np.median(norm_arr, axis=axis, keepdims=True)
+        norm_arr /= MAD(norm_arr, axis=axis, has_nans=has_nans, keepdims=True)
         if norm == "madz":
             norm_arr *= 0.67449
     else:
