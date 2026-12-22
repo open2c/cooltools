@@ -44,7 +44,7 @@ def test_coverage_symmetric_upper(request):
     """
 
     bins = pd.DataFrame(
-        [["chr1", 0, 1], ["chr1", 1, 2], ["chrX", 1, 2]],
+        [["chr1", 0, 1], ["chr1", 1, 2], ["chrX", 0, 1]],
         columns=["chrom", "start", "end"],
     )
 
@@ -81,8 +81,8 @@ def test_balanced_coverage(request):
     bins=pd.DataFrame(
         [["chr1", 0, 1, 0.5], 
          ["chr1", 1, 2, 1], 
-         ["chrX", 1, 2, 0.2],
-         ["chrX", 2, 3, np.nan]],
+         ["chrX", 0, 1, 0.2],
+         ["chrX", 1, 2, np.nan]],
     columns=["chrom", "start", "end", "weight"],
     )
 

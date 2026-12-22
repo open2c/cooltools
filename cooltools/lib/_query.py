@@ -1,9 +1,45 @@
 from collections import defaultdict
+import operator
 import numpy as np
 import pandas as pd
 
 # from scipy.sparse import coo_matrix
-from cooler.core import _IndexingMixin
+
+
+class _IndexingMixin:
+    """
+    Parse the keys of 2D queries.
+
+    Slice bounds aren't clipped to the shape: `LazyToeplitz` is queried with
+    genome-wide bin ids, and only their distance from the diagonal matters.
+
+    """
+
+    def _unpack_index(self, key):
+        if isinstance(key, tuple):
+            if len(key) == 2:
+                row, col = key
+            elif len(key) == 1:
+                row, col = key[0], slice(None)
+            else:
+                raise IndexError("invalid number of indices")
+        else:
+            row, col = key, slice(None)
+        return row, col
+
+    def _process_slice(self, s, nmax):
+        if isinstance(s, slice):
+            if s.step not in (1, None):
+                raise ValueError("Slicing with step != 1 not supported.")
+            i0 = 0 if s.start is None else s.start
+            i1 = nmax if s.stop is None else s.stop
+            return (nmax + i0 if i0 < 0 else i0), (nmax + i1 if i1 < 0 else i1)
+        i = operator.index(s)
+        if i < 0:
+            i += nmax
+        if not 0 <= i < nmax:
+            raise IndexError("index is out of bounds")
+        return i, i + 1
 
 
 def arg_prune_partition(seq, step):

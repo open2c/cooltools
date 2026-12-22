@@ -1,7 +1,7 @@
 import numpy as np
 import cooler.parallel
 from ..lib.checks import is_cooler_balanced
-from ..lib.common import pool_decorator
+from ..lib.common import pool_decorator, read_weight_attrs
 
 
 
@@ -119,7 +119,7 @@ def coverage(
         ignore_diags = (
             ignore_diags
             if ignore_diags is not None
-            else clr._load_attrs(clr.root.rstrip("/") + "/bins/weight")["ignore_diags"]
+            else read_weight_attrs(clr, "weight")["ignore_diags"]
         )
     except:
         raise ValueError(

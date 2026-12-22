@@ -149,7 +149,6 @@ def eigs_cis(
                 track_name: np.float64,
             },
             comment="#",
-            verbose=verbose,
             **kwargs
         )
         phasing_track = track_df

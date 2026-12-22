@@ -15,7 +15,7 @@ from ..lib._query import CSRSelector
 from ..lib import peaks, numutils
 
 from ..lib.checks import is_compatible_viewframe, is_cooler_balanced
-from ..lib.common import make_cooler_view, pool_decorator
+from ..lib.common import make_cooler_view, pool_decorator, read_weight_attrs
 
 
 def get_n_pixels(bad_bin_mask, window=10, ignore_diags=2):
@@ -233,9 +233,7 @@ def calculate_insulation_score(
     # check if ignore_diags is valid
     if ignore_diags is None:
         try:
-            ignore_diags = clr._load_attrs(
-                clr.root.rstrip("/") + f"/bins/{clr_weight_name}"
-            )["ignore_diags"]
+            ignore_diags = read_weight_attrs(clr, clr_weight_name)["ignore_diags"]
         except:
             raise ValueError(
                 f"ignore_diags not provided, and not found in cooler balancing weights {clr_weight_name}"
@@ -565,9 +563,7 @@ def _find_insulating_boundaries_dense(
 
     # check if ignore_diags is valid
     if ignore_diags is None:
-        ignore_diags = clr._load_attrs(
-            clr.root.rstrip("/") + f"/bins/{clr_weight_name}"
-        )["ignore_diags"]
+        ignore_diags = read_weight_attrs(clr, clr_weight_name)["ignore_diags"]
     elif isinstance(ignore_diags, int):
         pass  # keep it as is
     else:

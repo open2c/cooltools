@@ -67,3 +67,12 @@ def test_nested():
         (slice(20, 30), slice(10, 40)),
     ]:
         assert np.allclose(L[si, sj], T[si, sj])
+
+
+def test_slices_beyond_shape():
+    # bin ids can be genome-wide: only the distance from the diagonal matters
+    n = len(c)
+    assert np.allclose(
+        L[slice(n + 10, n + 20), slice(n + 15, n + 25)],
+        T[slice(10, 20), slice(15, 25)],
+    )

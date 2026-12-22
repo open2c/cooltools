@@ -3,8 +3,9 @@ import bioframe
 import os.path as op
 
 import numpy as np
+import pandas as pd
 
-from cooltools.api.rearrange import rearrange_cooler
+from cooltools.api.rearrange import rearrange_bins, rearrange_cooler
 from pandas.testing import assert_frame_equal
 
 
@@ -148,3 +149,17 @@ def test_rearrange_cooler(request):
         float_clr.pixels()[:], 
         propagate_clr.pixels()[:]
     )
+
+
+def test_rearrange_bins_long_chromosome():
+    # joined chromosomes can be longer than the int32 bin coordinates allow
+    length = 1_500_000_000
+    bins = pd.DataFrame(
+        {"chrom": ["a", "b"], "start": [0, 0], "end": [length, length]}
+    ).astype({"start": np.int32, "end": np.int32})
+    view = bioframe.make_viewframe({"a": length, "b": length})
+    view["new_chrom"] = "ab"
+    view["strand"] = "+"
+    bins_new, _ = rearrange_bins(bins, view)
+    assert bins_new["start"].tolist() == [0, length]
+    assert bins_new["end"].tolist() == [length, 2 * length]

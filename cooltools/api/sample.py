@@ -45,6 +45,36 @@ def sample_pixels_exact(pixels, count):
 def _extract_pixel_chunk(chunk):
     return chunk["pixels"]
 
+
+def _sort_pixels(pixels):
+    """Sort a pixel table by (bin1_id, bin2_id), unless it's already sorted."""
+    bin1, bin2 = pixels["bin1_id"].to_numpy(), pixels["bin2_id"].to_numpy()
+    if np.any((bin1[1:] == bin1[:-1]) & (bin2[1:] < bin2[:-1])):
+        pixels = pixels.sort_values(["bin1_id", "bin2_id"], ignore_index=True)
+    return pixels
+
+
+def _sort_pixel_chunks(chunks):
+    """
+    Sort pixels within each matrix row across consecutive chunks.
+
+    Some older coolers have rows whose pixels aren't sorted by bin2_id, which
+    recent versions of cooler refuse to write. Rows themselves are always in
+    order, so it's enough to hold back the last row of each chunk, since it may
+    continue in the next one.
+    """
+    last_row = None
+    for chunk in chunks:
+        chunk = pd.DataFrame(chunk)
+        if last_row is not None:
+            chunk = pd.concat([last_row, chunk], ignore_index=True)
+        in_last_row = chunk["bin1_id"] == chunk["bin1_id"].max()
+        last_row = chunk[in_last_row]
+        yield _sort_pixels(chunk[~in_last_row])
+    if last_row is not None:
+        yield _sort_pixels(last_row)
+
+
 @pool_decorator
 def sample(
     clr,
@@ -123,7 +153,7 @@ def sample(
 
     if exact:
         count = np.round(frac * clr.info["sum"]).astype(int)
-        pixels = sample_pixels_exact(clr.pixels()[:], count)
+        pixels = _sort_pixels(sample_pixels_exact(clr.pixels()[:], count))
         cooler.create_cooler(out_clr_path, clr.bins()[:], pixels, ordered=True)
 
     else:
@@ -138,6 +168,6 @@ def sample(
         cooler.create_cooler(
             out_clr_path,
             clr.bins()[:][["chrom", "start", "end"]],
-            iter(pipeline),
+            _sort_pixel_chunks(pipeline),
             ordered=True,
         )

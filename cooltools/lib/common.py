@@ -505,6 +505,26 @@ def align_track_with_cooler(
     return clr_track[["chrom", "start", "end", "value"]]
 
 
+def read_weight_attrs(clr, clr_weight_name="weight"):
+    """
+    Read the attributes stored with a balancing weight column of a cooler,
+    e.g. ``ignore_diags``.
+
+    Parameters
+    ----------
+    clr : cooler.Cooler
+        Cooler object
+    clr_weight_name : str
+        Name of the balancing weight column in the bin table.
+
+    Returns
+    -------
+    dict
+    """
+    with clr.open("r") as grp:
+        return dict(grp[f"bins/{clr_weight_name}"].attrs)
+
+
 def pool_decorator(func):
     """
     A decorator function that enables multiprocessing for a given function.  

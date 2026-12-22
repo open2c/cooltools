@@ -365,10 +365,10 @@ class CoolerSnipper:
         region1_coords = self.view_df.loc[region1]
         region2_coords = self.view_df.loc[region2]
         self.offsets[region1] = self.clr.offset(region1_coords) - self.clr.offset(
-            region1_coords[0]
+            region1_coords.iloc[0]
         )
         self.offsets[region2] = self.clr.offset(region2_coords) - self.clr.offset(
-            region2_coords[0]
+            region2_coords.iloc[0]
         )
         matrix = self.clr.matrix(**self.cooler_opts).fetch(
             region1_coords, region2_coords
@@ -571,10 +571,10 @@ class ObsExpSnipper:
         region1_coords = self.view_df.loc[region1]
         region2_coords = self.view_df.loc[region2]
         self.offsets[region1] = self.clr.offset(region1_coords) - self.clr.offset(
-            region1_coords[0]
+            region1_coords.iloc[0]
         )
         self.offsets[region2] = self.clr.offset(region2_coords) - self.clr.offset(
-            region2_coords[0]
+            region2_coords.iloc[0]
         )
         matrix = self.clr.matrix(**self.cooler_opts).fetch(
             region1_coords, region2_coords
@@ -759,10 +759,10 @@ class ExpectedSnipper:
         region1_coords = self.view_df.loc[region1]
         region2_coords = self.view_df.loc[region2]
         self.offsets[region1] = self.clr.offset(region1_coords) - self.clr.offset(
-            region1_coords[0]
+            region1_coords.iloc[0]
         )
         self.offsets[region2] = self.clr.offset(region2_coords) - self.clr.offset(
-            region2_coords[0]
+            region2_coords.iloc[0]
         )
         self.m = np.diff(self.clr.extent(region1_coords))
         self.n = np.diff(self.clr.extent(region2_coords))

@@ -176,7 +176,7 @@ def pileup(
             "Please provide BED or BEDPE as --features-format"
         )
 
-    features_df = pd.read_table(buf, comment="#", verbose=verbose, **kwargs)
+    features_df = pd.read_table(buf, comment="#", **kwargs)
 
     ###### Define view
     if view is None:

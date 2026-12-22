@@ -1,6 +1,7 @@
 import bioframe as bf
 import cooler
 import numpy as np
+import pandas as pd
 
 from ..lib.checks import is_compatible_viewframe
 import logging
@@ -28,12 +29,6 @@ def _generate_adjusted_chunks(
             )
             yield chunk.reset_index(drop=True)
         logging.info(f"Processed {i1/npixels*100:.2f}% pixels")
-
-
-def _adjust_start_end(chromdf):
-    chromdf["end"] = chromdf["length"].cumsum()
-    chromdf["start"] = chromdf["end"] - chromdf["length"]
-    return chromdf
 
 
 def _flip_bins(regdf):
@@ -82,10 +77,12 @@ def rearrange_bins(
     bins_subset = bf.assign_view(bins_old, view_df, drop_unassigned=False).dropna(
         subset=["view_region"]
     )
-    bins_inverted = (
-        bins_subset.groupby("view_region", group_keys=False)
-        .apply(lambda x: _flip_bins(x) if flipdict[x.name] else x)
-        .reset_index(drop=True)
+    bins_inverted = pd.concat(
+        [
+            _flip_bins(region_bins) if flipdict[name] else region_bins
+            for name, region_bins in bins_subset.groupby("view_region")
+        ],
+        ignore_index=True,
     )
     bins_new = bf.sort_bedframe(
         bins_inverted,
@@ -93,12 +90,11 @@ def rearrange_bins(
         df_view_col="view_region",
     )
     bins_new["chrom"] = bins_new["view_region"].map(chromdict)
-    bins_new["length"] = bins_new["end"] - bins_new["start"]
-    bins_new = (
-        bins_new.groupby("chrom", group_keys=False)
-        .apply(_adjust_start_end)
-        .drop(columns=["length", "view_region"])
-    )
+    # int64, since the new chromosomes can be longer than int32 allows
+    bins_new["length"] = (bins_new["end"] - bins_new["start"]).astype(np.int64)
+    bins_new["end"] = bins_new.groupby("chrom")["length"].cumsum()
+    bins_new["start"] = bins_new["end"] - bins_new["length"]
+    bins_new = bins_new.drop(columns=["length", "view_region"])
     logging.info("Rearranged bins")
     bin_mapping = {old_id: -1 for old_id in bins_old["old_id"].astype(int)}
     bin_mapping.update(

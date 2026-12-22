@@ -972,10 +972,10 @@ def determine_thresholds(gw_hist, fdr):
         _high_value = rcs_hist.index.max() + 1
         fdr_diff = ((fdr * rcs_hist) - unit_Poisson).cummax()
         # cummax ensures monotonic increase of differences
+        passing = fdr_diff >= 0
         threshold_df[k] = (
-            fdr_diff.mask(fdr_diff < 0)  # mask negative with nans
-            .idxmin()  # index of the first positive difference
-            .fillna(_high_value)  # set high threshold if no pixels pass
+            passing.idxmax()  # index of the first non-negative difference
+            .where(passing.any(), _high_value)  # high threshold if no pixels pass
             .astype(np.int64)
         )
         qvalues[k] = (unit_Poisson / rcs_hist).cummin()

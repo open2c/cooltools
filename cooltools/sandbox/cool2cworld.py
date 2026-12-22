@@ -101,7 +101,8 @@ def dump_cworld(
             else c.matrix(balance=iced).fetch(region)
         )[lo:hi]
         if iced and (not iced_unity):
-            mat *= c._load_attrs("/bins/weight")["scale"]
+            with c.open("r") as grp:
+                mat *= grp["bins/weight"].attrs["scale"]
 
         fastsavetxt.array2txt(
             mat,
