@@ -8,6 +8,7 @@ import numba
 import cooler
 from functools import partial
 
+from ._query import _IndexingMixin
 from ._numutils import (
     iterative_correction_symmetric as _iterative_correction_symmetric,
     observed_over_expected as _observed_over_expected,
@@ -807,7 +808,7 @@ def iterative_correction_asymmetric(x, max_iter=1000, tol=1e-5, verbose=False):
     return _x, totalBias, totalBias2, report
 
 
-class LazyToeplitz(cooler.core._IndexingMixin):
+class LazyToeplitz(_IndexingMixin):
     """
     A Toeplitz matrix can be represented with one row and one column.
     This lazy toeplitz object supports slice querying to construct dense

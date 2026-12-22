@@ -14,9 +14,10 @@ classifiers = """\
     Development Status :: 4 - Beta
     Programming Language :: Python
     Programming Language :: Python :: 3
-    Programming Language :: Python :: 3.8
-    Programming Language :: Python :: 3.9
-    Programming Language :: Python :: 3.10
+    Programming Language :: Python :: 3.11
+    Programming Language :: Python :: 3.12
+    Programming Language :: Python :: 3.13
+    Programming Language :: Python :: 3.14
 """
 
 
@@ -84,7 +85,7 @@ setup(
     url="https://github.com/open2c/cooltools",
     zip_safe=False,
     classifiers=[s.strip() for s in classifiers.split("\n") if s],
-    python_requires=">=3.7.1",  # same as pandas
+    python_requires=">=3.11",
     packages=packages,
     ext_modules=cythonize(extensions),
     include_dirs=[np.get_include()],

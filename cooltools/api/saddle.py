@@ -443,7 +443,7 @@ def saddle(
         digitized_col = digitized_track.columns[3]
         is_track(track.astype({digitized_col: "float"}), raise_errors=True)
         if (
-            type(digitized_track.dtypes[3])
+            type(digitized_track.dtypes.iloc[3])
             is not pd.core.dtypes.dtypes.CategoricalDtype
         ):
             raise ValueError(

@@ -41,8 +41,8 @@ Editable mode installs the package by creating a "link" to your working (repo) d
 
 It is best if all new functionality and/or bug fixes have unit tests added with each use-case.
 
-We use [pytest](https://docs.pytest.org/en/latest) as our unit testing framework with the `pytest-cov` extension to check code coverage and `pytest-flake8` to check code style. You don't need to configure these extensions yourself.
-This automatically checks code style and functionality, and prints code coverage, even though it doesn't fail on low coverage. 
+We use [pytest](https://docs.pytest.org/en/latest) as our unit testing framework with the `pytest-cov` extension to check code coverage. You don't need to configure it yourself. Code style is checked separately with `flake8`.
+This automatically checks functionality and prints code coverage, even though it doesn't fail on low coverage. 
 
 Once you've configured your environment, you can just `cd` to the root of your repository and run
 

@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 import bioframe
 from multiprocessing import Pool
+import cooler.parallel
 from functools import wraps
 import logging
 
@@ -505,6 +506,26 @@ def align_track_with_cooler(
     return clr_track[["chrom", "start", "end", "value"]]
 
 
+def read_weight_attrs(clr, clr_weight_name="weight"):
+    """
+    Read the attributes stored with a balancing weight column of a cooler,
+    e.g. ``ignore_diags``.
+
+    Parameters
+    ----------
+    clr : cooler.Cooler
+        Cooler object
+    clr_weight_name : str
+        Name of the balancing weight column in the bin table.
+
+    Returns
+    -------
+    dict
+    """
+    with clr.open("r") as grp:
+        return dict(grp[f"bins/{clr_weight_name}"].attrs)
+
+
 def pool_decorator(func):
     """
     A decorator function that enables multiprocessing for a given function.  
@@ -532,6 +553,9 @@ def pool_decorator(func):
         if "nproc" in kwargs.keys():
             if kwargs["nproc"] > 1:
                 logging.info(f"creating a Pool of {kwargs['nproc']} workers")
+                # Recent versions of cooler create this lock on first access: do it
+                # before forking, so that the workers share it (see `use_lock`)
+                cooler.parallel.lock
                 pool = Pool(kwargs["nproc"])
                 mymap = pool.imap
             else:

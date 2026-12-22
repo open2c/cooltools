@@ -226,7 +226,6 @@ def saddle(
         usecols=track_columns,
         dtype=track_dtype,
         comment=None,
-        verbose=verbose,
     )
 
     #### Generate viewframes ####

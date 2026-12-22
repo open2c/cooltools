@@ -5,7 +5,11 @@ import scipy.stats
 import pandas as pd
 from ..lib import numutils
 from ..lib.checks import is_compatible_viewframe, is_cooler_balanced
-from ..lib.common import make_cooler_view, align_track_with_cooler
+from ..lib.common import (
+    make_cooler_view,
+    align_track_with_cooler,
+    read_weight_attrs,
+)
 
 import bioframe
 
@@ -384,7 +388,7 @@ def eigs_cis(
 
     # ignore diags as in cooler unless specified
     ignore_diags = (
-        clr._load_attrs(f"bins/{clr_weight_name}").get("ignore_diags", 2)
+        read_weight_attrs(clr, clr_weight_name).get("ignore_diags", 2)
         if ignore_diags is None
         else ignore_diags
     )

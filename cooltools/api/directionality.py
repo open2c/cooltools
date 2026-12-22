@@ -2,6 +2,8 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from ..lib.common import read_weight_attrs
+
 def _dirscore(
     pixels, bins, window=10, ignore_diags=2, balanced=True, signed_chi2=False
 ):
@@ -128,7 +130,7 @@ def directionality(
     ignore_diags = (
         ignore_diags
         if ignore_diags is not None
-        else clr._load_attrs(clr.root.rstrip("/") + "/bins/weight")["ignore_diags"]
+        else read_weight_attrs(clr, "weight")["ignore_diags"]
     )
     window_bins = window_bp // bin_size
 

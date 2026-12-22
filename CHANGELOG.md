@@ -2,6 +2,15 @@
 
 ## [Upcoming release](https://github.com/open2c/cooltools/compare/v0.7.1...HEAD)
 
+### Bug fixes
+* `sample` works on older coolers whose pixels aren't sorted within each row
+* `coverage(use_lock=True)` with several forked processes shares its lock again with cooler 0.12
+
+### Maintenance
+* Support for pandas 3 and cooler 0.12
+* Support for Python 3.13 and 3.14; Python 3.11 is now the minimum version
+* Dropped `pytest-flake8`, which doesn't work with pytest 9
+
 ## [v0.7.1](https://github.com/open2c/cooltools/compare/v0.7.0...v0.7.1)
 
 ### Maintenance
