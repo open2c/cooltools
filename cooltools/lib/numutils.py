@@ -377,7 +377,10 @@ def normalize_score(arr, norm="z", axis=None, has_nans=True):
 
     """
 
-    norm_arr = np.copy(arr)
+    norm_arr = np.array(arr)
+    if not np.issubdtype(norm_arr.dtype, np.inexact):
+        # the in-place operations below can't write floats to an integer array
+        norm_arr = norm_arr.astype(float)
     norm = norm.lower()
 
     if norm == "z":

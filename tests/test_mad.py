@@ -27,3 +27,10 @@ def test_normalize_score_rows():
     for norm in ("z", "mad", "madz"):
         expected = np.array([normalize_score(row, norm) for row in data])
         np.testing.assert_allclose(normalize_score(data, norm, axis=-1), expected)
+
+
+def test_normalize_score_integer_input():
+    counts = np.array([[1, 2, 3], [10, 30, 50]])
+    for norm in ("z", "mad", "madz"):
+        expected = normalize_score(counts.astype(float), norm, axis=1)
+        np.testing.assert_allclose(normalize_score(counts, norm, axis=1), expected)
