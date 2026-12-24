@@ -69,7 +69,7 @@ def rearrange(
     view : str
         Path to a BED-like file which defines which regions of the chromosomes to use
         and in what order. Has to be a valid viewframe (columns corresponding to region
-        coordinates followed by the region name), with potential additional columns.
+        coordinates optionally followed by the region name), with potential additional columns.
         Using --new-chrom-col and --orientation-col you can specify the new chromosome
         names and whether to invert each region (optional).
         If has no header with column names, assumes the `new-chrom-col` is the fifth
@@ -101,15 +101,27 @@ def rearrange(
         # Use default names
         # If some are missing, pandas creates them with all NaNs
         view_df = pd.read_csv(buf, names=default_names, sep="\t")
-        names = view_df.columns
-    # If additinal column names not provided, set them to defaults
+    # BED3 has no region names. Coordinates distinguish intervals on one chrom.
+    if "name" not in view_df or view_df["name"].isna().all():
+        view_df["name"] = (
+            view_df["chrom"].astype(str)
+            + ":"
+            + view_df["start"].astype(str)
+            + "-"
+            + view_df["end"].astype(str)
+        )
+    # If additional column names are not provided, set them to defaults
     # If additional columns are not in the view, raise
     if new_chrom_col is None:
         new_chrom_col = "new_chrom"
+        if new_chrom_col not in view_df:
+            view_df[new_chrom_col] = view_df["chrom"]
     elif new_chrom_col not in view_df.columns:
         raise ValueError(f"New chrom col {new_chrom_col} not found in view columns")
     if orientation_col is None:
         orientation_col = "strand"
+        if orientation_col not in view_df:
+            view_df[orientation_col] = "+"
     elif orientation_col not in view_df.columns:
         raise ValueError(f"Orientation col {orientation_col} not found in view columns")
 
