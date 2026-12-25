@@ -1476,6 +1476,9 @@ def weighted_groupby_mean(df, group_by, weigh_by, mode="mean"):
         or the weighted std in log-space from the mean-log value
         (useful for P(s) etc.)
     """
+    # The weight lookup below needs one unique label per observation.
+    if not df.index.is_unique:
+        df = df.reset_index(drop=True)
     if type(group_by) == str:
         group_by = [group_by]
     gr = df.groupby(group_by)
