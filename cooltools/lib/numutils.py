@@ -227,13 +227,14 @@ def interp_nan(a_init, pad_zeros=True, method="linear", verbose=False):
 
     """
     shape = np.shape(a_init)
+    if len(shape) == 2 and 1 in shape:
+        result = interp_nan(np.ravel(a_init), pad_zeros, method, verbose)
+        return result.reshape(shape)
     if pad_zeros:
         a = np.zeros(tuple(s + 2 for s in shape))
         a[tuple(slice(1, -1) for _ in shape)] = a_init
     else:
         a = np.array(a_init)
-    if len(shape) == 2 and (shape[0] == 1 or shape[1] == 1):
-        a = a.ravel()
 
     isnan = np.isnan(a)
     if np.sum(isnan) == 0:
