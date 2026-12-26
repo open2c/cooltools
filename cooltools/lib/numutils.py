@@ -979,6 +979,7 @@ def coarsen(reduction, x, axes, trim_excess=False):
 
     """
     # Insert singleton dimensions if they don't exist already
+    axes = dict(axes)
     for i in range(x.ndim):
         if i not in axes:
             axes[i] = 1
