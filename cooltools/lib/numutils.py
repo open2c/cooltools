@@ -1478,6 +1478,9 @@ def weighted_groupby_mean(df, group_by, weigh_by, mode="mean"):
     """
     if type(group_by) == str:
         group_by = [group_by]
+    # Label-based weight lookup otherwise selects every matching row.
+    if not df.index.is_unique:
+        df = df.reset_index(drop=True)
     gr = df.groupby(group_by)
     if mode == "mean":
 
