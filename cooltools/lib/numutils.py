@@ -429,6 +429,10 @@ def is_symmetric(mat):
     Check if a matrix is symmetric.
     """
 
+    if mat.ndim != 2 or mat.shape[0] != mat.shape[1]:
+        return False
+    if mat.dtype == bool:
+        return np.array_equal(mat, mat.T)
     maxDiff = np.abs(mat - mat.T).max()
     return maxDiff < stochastic_sd(mat) * 1e-7 + 1e-5
 
