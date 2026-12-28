@@ -130,12 +130,12 @@ def _is_expected(
         for (r1, r2), df in expected_df.groupby([region1_col, region2_col]):
             if contact_type == "trans":
                 if len(df) != 1:
-                    ValueError(
+                    raise ValueError(
                         f"region {r1},{r2} has more than a single value.\n"
                         "It has to be single for trans-expected"
                     )
                 if r1 == r2:
-                    ValueError(
+                    raise ValueError(
                         f"region {r1},{r2} is symmetric\n"
                         "trans expected is caluclated for asymmetric regions only"
                     )
@@ -143,7 +143,7 @@ def _is_expected(
                 # generally there shoud be >1 values per region in cis-expected, but
                 # tiny regions smaller than a binsize could have 1 value
                 if len(df) < 1:
-                    ValueError(
+                    raise ValueError(
                         f"region {r1},{r2} has to have at least one values for cis-expected"
                     )
 

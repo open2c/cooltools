@@ -652,7 +652,8 @@ def get_adjusted_expected_tile_some_nans(
 
     # raw E_bal: element-wise division of E_bal[i,j] and
     # v_bal[i]*v_bal[j]:
-    E_raw = np.divide(E_bal, bal_weights_ij)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        E_raw = np.divide(E_bal, bal_weights_ij)
 
     # let's calculate a matrix of common NaNs
     # shared between observed and expected:
@@ -717,8 +718,10 @@ def get_adjusted_expected_tile_some_nans(
             # and number of NaNs in the footprint of each kernel
             peaks_df[f"la_exp.{kernel_name}.value"] = Ek_raw.ravel()
             peaks_df[f"la_exp.{kernel_name}.nnans"] = NN.ravel()
-            # division by KE=0 has to be treated separately:
-            peaks_df[f"safe_division.{kernel_name}"] = np.isfinite(local_adjustment_factor.ravel())
+            # division by KE=0 or bal_weights=0 has to be treated separately:
+            peaks_df[f"safe_division.{kernel_name}"] = (
+                np.isfinite(local_adjustment_factor.ravel()) & np.isfinite(Ek_raw.ravel())
+            )
             # do all the filter/logic/masking etc on the complete DataFrame ...
 
     return peaks_df
@@ -790,7 +793,13 @@ def score_tile(
     # RAW observed matrix slice:
     observed = clr.matrix(balance=False)[slice(*tile_span_i), slice(*tile_span_j)]
     # expected as a rectangular tile :
-    expected = lazy_exp[slice(*tile_span_i), slice(*tile_span_j)]
+    # Shift by min(tile_span_i[0], tile_span_j[0]) so genome-wide bin indices
+    # for chr2+ are not clamped to empty slices by cooler >= 0.10 _process_slice
+    _exp_base = min(tile_span_i[0], tile_span_j[0])
+    expected = lazy_exp[
+        slice(tile_span_i[0] - _exp_base, tile_span_i[1] - _exp_base),
+        slice(tile_span_j[0] - _exp_base, tile_span_j[1] - _exp_base),
+    ]
     # slice of balance_weight for row-span and column-span :
     bal_weight_i = clr.bins()[slice(*tile_span_i)][clr_weight_name].to_numpy()
     bal_weight_j = clr.bins()[slice(*tile_span_j)][clr_weight_name].to_numpy()
@@ -971,17 +980,19 @@ def determine_thresholds(gw_hist, fdr):
         # first turns positive. Fill NaNs with a high value, that's out of reach.
         _high_value = rcs_hist.index.max() + 1
         fdr_diff = ((fdr * rcs_hist) - unit_Poisson).cummax()
-        # cummax ensures monotonic increase of differences
-        passing = fdr_diff >= 0
+        # cummax ensures monotonic increase of differences; empty lambda-bins
+        # (norm == 0) must never pass with threshold 0.
+        passing = (fdr_diff >= 0) & (rcs_hist > 0)
         threshold_df[k] = (
             passing.idxmax()  # index of the first non-negative difference
             .where(passing.any(), _high_value)  # high threshold if no pixels pass
             .astype(np.int64)
         )
-        qvalues[k] = (unit_Poisson / rcs_hist).cummin()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            qvalues[k] = (unit_Poisson / rcs_hist).cummin()
         # run cumulative min, on the array of adjusted p-values
         # to make sure q-values are monotonously decreasing with pvals
-        qvalues[k] = qvalues[k].mask(qvalues[k] > 1.0, 1.0)
+        qvalues[k] = qvalues[k].mask(qvalues[k] > 1.0, 1.0).fillna(1.0)
         # cast categorical index of dtype-interval to proper interval index
         threshold_df[k].index = pd.IntervalIndex(threshold_df[k].index)
 
@@ -1402,11 +1413,16 @@ def scoring_and_extraction_step(
         map_kwargs = {}
         
     # TODO: try using cooler.parallel.MultiplexDataPipe for pipelining the steps
-    filtered_pix_chunks = map_functor(job, tiles, **map_kwargs)
+    filtered_pix_chunks = list(map_functor(job, tiles, **map_kwargs))
+    if not filtered_pix_chunks:
+        return pd.DataFrame(
+            columns=[bin1_id_name, bin2_id_name, observed_count_name]
+            + [f"la_exp.{k}.value" for k in kernels]
+        )
     significant_pixels = pd.concat(filtered_pix_chunks, ignore_index=True)
-    
+
     # same pixels should never be scored >1 times with the current tiling of the interactions matrix
-    if significant_pixels.duplicated().any():
+    if significant_pixels.duplicated(subset=[bin1_id_name, bin2_id_name]).any():
         raise ValueError(
             f"Some pixels were scored more than one time, matrix tiling procedure is not correct"
         )
