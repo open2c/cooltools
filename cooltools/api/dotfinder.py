@@ -248,25 +248,27 @@ def annotate_pixels_with_qvalues(pixels_df, qvalues, obs_raw_name=observed_count
         storing q-values (adjusted p-values) corresponding to the count
         value of a pixel, its kernel, and a lambda-bin it belongs to.
     """
-    # do it "safe" - using a copy:
+    # Direct 2D NumPy indexing into qvalues instead of melting & merging the full table
     pixels_qvalue_df = pixels_df.copy()
-    # columns to return
     cols = list(pixels_qvalue_df.columns)
-    # will do it efficiently using "melted" qvalues table:
+    counts = pixels_qvalue_df[obs_raw_name].to_numpy()
     for k, qval_df in qvalues.items():
         lbins = pd.IntervalIndex(qval_df.columns)
-        pixels_qvalue_df["lbins"] = pd.cut(
-            pixels_qvalue_df[f"la_exp.{k}.value"], bins=lbins
-        )
-        pixels_qvalue_df = pixels_qvalue_df.merge(
-            # melted qval_df columns: [counts, la_exp.k.value, value]
-            qval_df.melt(ignore_index=False).reset_index(),
-            left_on=[obs_raw_name, "lbins"],
-            right_on=[obs_raw_name, f"la_exp.{k}.value"],
-            suffixes=("", "_"),
-        )
+        ledges = np.empty(len(lbins) + 1, dtype=np.float64)
+        ledges[0] = lbins[0].left
+        ledges[1:] = lbins.right.to_numpy(dtype=np.float64)
+        la_vals = pixels_qvalue_df[f"la_exp.{k}.value"].to_numpy(dtype=np.float64)
+        col_idx = np.searchsorted(ledges, la_vals, side="left") - 1
+        row_idx = qval_df.index.get_indexer(counts)
+        valid = (row_idx >= 0) & (col_idx >= 0) & (col_idx < qval_df.shape[1])
+        qarr = qval_df.to_numpy(dtype=np.float64)
         qval_col_name = f"la_exp.{k}.qval"
-        pixels_qvalue_df = pixels_qvalue_df.rename(columns={"value": qval_col_name})
+        if valid.all():
+            pixels_qvalue_df[qval_col_name] = qarr[row_idx, col_idx]
+        else:
+            pixels_qvalue_df = pixels_qvalue_df.loc[valid].copy()
+            counts = counts[valid]
+            pixels_qvalue_df[qval_col_name] = qarr[row_idx[valid], col_idx[valid]]
         cols.append(qval_col_name)
 
     # return q-values annotated pixels
@@ -509,6 +511,203 @@ def generate_tiles_diag_band(clr, view_df, pad_size, tile_size, band_to_cover):
 ########################################################################
 # this is the MAIN function to get locally adjusted expected
 ########################################################################
+def _hsum_nonneg(a, width):
+    """Exact non-subtracting sliding horizontal sum of `width` consecutive columns."""
+    w_out = a.shape[1] - width + 1
+    out = a[:, :w_out].copy()
+    for d in range(1, width):
+        out += a[:, d : w_out + d]
+    return out
+
+
+def _vsum_nonneg(a, height):
+    """Exact non-subtracting sliding vertical sum of `height` consecutive rows."""
+    h_out = a.shape[0] - height + 1
+    out = a[:h_out, :].copy()
+    for d in range(1, height):
+        out += a[d : h_out + d, :]
+    return out
+
+
+def _detect_standard_hiccups_kernels(kernels):
+    """Return (w, p) if every kernel in `kernels` matches `get_kernel(w, p, name)`
+    for standard HiCCUPS kernels ('donut', 'vertical', 'horizontal', 'lowleft'),
+    else None (caller falls back to scipy.ndimage.convolve)."""
+    std_names = {"donut", "vertical", "horizontal", "lowleft"}
+    if not kernels or not set(kernels.keys()).issubset(std_names):
+        return None
+    first = next(iter(kernels.values()))
+    if first.ndim != 2 or first.shape[0] != first.shape[1] or first.shape[0] % 2 == 0:
+        return None
+    w = (first.shape[0] - 1) // 2
+    p = None
+    for name, k in kernels.items():
+        if k.shape != (2 * w + 1, 2 * w + 1):
+            return None
+        if name == "vertical":
+            p = int(w - np.sum(k[:w, w] != 0))
+            break
+        if name == "horizontal":
+            p = int(w - np.sum(k[w, :w] != 0))
+            break
+        if name == "donut":
+            p = int(w - np.sum(k[w - 1, :w] != 0))
+            break
+        if name == "lowleft":
+            p = int(w - np.sum(k[w - 1, w + 1 :] != 0))
+            break
+    if p is None or p < 1 or p >= w:
+        return None
+    for name, k in kernels.items():
+        if not np.array_equal(k, get_kernel(w, p, name)):
+            return None
+    return w, p
+
+
+def _convolve_hiccups_nonneg(arr, w, p, cval, needed):
+    """Disjoint non-subtracting separable rectangle convolution for standard HiCCUPS
+    kernels. Matches `scipy.ndimage.convolve(..., mode='constant', cval=cval, origin=0)`
+    to ~1e-15 relative precision on floats (bit-exact on ints and exact zeros)."""
+    H, W = arr.shape
+    wp = w - p
+    P = np.pad(arr, w, mode="constant", constant_values=cval)
+    h_wp = _hsum_nonneg(P, wp)
+    need_p = ("donut" in needed) or ("lowleft" in needed)
+    h_p = _hsum_nonneg(P, p) if need_p else None
+    h_3 = _hsum_nonneg(P, 3) if "vertical" in needed else None
+
+    R_wp_wp = _vsum_nonneg(h_wp, wp) if need_p else None
+    R_p_wp = _vsum_nonneg(h_wp, p) if need_p else None
+    R_wp_p = _vsum_nonneg(h_p, wp) if need_p else None
+
+    out = {}
+    if "vertical" in needed:
+        R_wp_3 = _vsum_nonneg(h_3, wp)
+        out["vertical"] = R_wp_3[0:H, w - 1 : w - 1 + W] + R_wp_3[w + p + 1 : w + p + 1 + H, w - 1 : w - 1 + W]
+    if "horizontal" in needed:
+        R_3_wp = _vsum_nonneg(h_wp, 3)
+        out["horizontal"] = R_3_wp[w - 1 : w - 1 + H, 0:W] + R_3_wp[w - 1 : w - 1 + H, w + p + 1 : w + p + 1 + W]
+    if "donut" in needed:
+        out["donut"] = (
+            R_wp_wp[0:H, 0:W]
+            + R_wp_wp[0:H, w + p + 1 : w + p + 1 + W]
+            + R_wp_wp[w + p + 1 : w + p + 1 + H, 0:W]
+            + R_wp_wp[w + p + 1 : w + p + 1 + H, w + p + 1 : w + p + 1 + W]
+            + R_wp_p[0:H, wp : wp + W]
+            + R_wp_p[0:H, w + 1 : w + 1 + W]
+            + R_wp_p[w + p + 1 : w + p + 1 + H, wp : wp + W]
+            + R_wp_p[w + p + 1 : w + p + 1 + H, w + 1 : w + 1 + W]
+            + R_p_wp[wp : wp + H, 0:W]
+            + R_p_wp[w + 1 : w + 1 + H, 0:W]
+            + R_p_wp[wp : wp + H, w + p + 1 : w + p + 1 + W]
+            + R_p_wp[w + 1 : w + 1 + H, w + p + 1 : w + p + 1 + W]
+        )
+    if "lowleft" in needed:
+        out["lowleft"] = (
+            R_p_wp[w + 1 : w + 1 + H, 0:W]
+            + R_wp_wp[w + p + 1 : w + p + 1 + H, 0:W]
+            + R_wp_p[w + p + 1 : w + p + 1 + H, wp : wp + W]
+        )
+    return out
+
+
+def _score_tile_arrays(
+    origin_ij,
+    observed,
+    expected,
+    bal_weights,
+    kernels,
+    max_nans_tolerated,
+    band_to_cover,
+    std_wp=None,
+):
+    """Array-based internal fast path for score_tile, avoiding full-tile np.indices
+    and 15-column DataFrame allocation."""
+    io, jo = origin_ij
+    O_raw = observed
+    E_bal = np.copy(expected)
+    v_bal_i, v_bal_j = bal_weights
+    H, W = O_raw.shape
+
+    bal_weights_ij = np.outer(v_bal_i, v_bal_j)
+    O_bal = np.multiply(O_raw, bal_weights_ij)
+
+    k_tril = (io - jo) - 1
+    if H - 1 + k_tril >= 0:
+        tril_r, tril_c = np.tril_indices_from(O_bal, k=k_tril)
+        O_bal[tril_r, tril_c] = np.nan
+        E_bal[tril_r, tril_c] = np.nan
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        E_raw = np.divide(E_bal, bal_weights_ij)
+
+    N_bal = np.logical_or(np.isnan(O_bal), np.isnan(E_bal))
+    O_bal[N_bal] = 0.0
+    E_bal[N_bal] = 0.0
+    E_raw[N_bal] = 0.0
+
+    rows = np.arange(H, dtype=np.int64)[:, None] + io
+    cols = np.arange(W, dtype=np.int64)[None, :] + jo
+    valid = (rows < cols) & (rows > (cols - band_to_cover))
+
+    if std_wp is None:
+        std_wp = _detect_standard_hiccups_kernels(kernels)
+
+    if std_wp is not None:
+        w, p = std_wp
+        needed = set(kernels.keys())
+        NN_map = _convolve_hiccups_nonneg(N_bal.astype(np.int32), w, p, 1, needed)
+        for k in kernels:
+            valid &= NN_map[k] < max_nans_tolerated
+        if not valid.any():
+            return (
+                np.empty(0, dtype=np.int64),
+                np.empty(0, dtype=np.int64),
+                np.empty(0, dtype=O_raw.dtype),
+                {k: np.empty(0, dtype=np.float64) for k in kernels},
+            )
+        KO_map = _convolve_hiccups_nonneg(O_bal, w, p, 0.0, needed)
+        KE_map = _convolve_hiccups_nonneg(E_bal, w, p, 0.0, needed)
+    else:
+        N_int = N_bal.astype(np.int32)
+        KO_map, KE_map = {}, {}
+        for k, kernel in kernels.items():
+            NN = convolve(N_int, (kernel != 0).astype(np.int32), mode="constant", cval=1, origin=0)
+            valid &= NN < max_nans_tolerated
+        if not valid.any():
+            return (
+                np.empty(0, dtype=np.int64),
+                np.empty(0, dtype=np.int64),
+                np.empty(0, dtype=O_raw.dtype),
+                {k: np.empty(0, dtype=np.float64) for k in kernels},
+            )
+        for k, kernel in kernels.items():
+            KO_map[k] = convolve(O_bal, kernel, mode="constant", cval=0.0, origin=0)
+            KE_map[k] = convolve(E_bal, kernel, mode="constant", cval=0.0, origin=0)
+
+    vr, vc = np.nonzero(valid)
+    e_raw_v = E_raw[vr, vc]
+    la_exp_v = {}
+    finite_mask = np.ones(vr.size, dtype=bool)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for k in kernels:
+            laf = np.divide(KO_map[k][vr, vc], KE_map[k][vr, vc])
+            ek = np.multiply(e_raw_v, laf)
+            finite_mask &= np.isfinite(laf) & np.isfinite(ek)
+            la_exp_v[k] = ek
+
+    if not finite_mask.all():
+        vr = vr[finite_mask]
+        vc = vc[finite_mask]
+        for k in kernels:
+            la_exp_v[k] = np.asarray(la_exp_v[k][finite_mask], dtype=np.float64)
+    else:
+        for k in kernels:
+            la_exp_v[k] = np.asarray(la_exp_v[k], dtype=np.float64)
+
+    return vr + io, vc + jo, O_raw[vr, vc], la_exp_v
+
+
 def get_adjusted_expected_tile_some_nans(
     origin_ij, observed, expected, bal_weights, kernels
 ):
@@ -647,79 +846,63 @@ def get_adjusted_expected_tile_some_nans(
     # estimation for pixels very close to diagonal, whose
     # "donuts"(kernels) would be crossing the main diagonal.
     # The trickiest thing here would be dealing with the origin_ij: io,jo.
-    O_bal[np.tril_indices_from(O_bal, k=(io - jo) - 1)] = np.nan
-    E_bal[np.tril_indices_from(E_bal, k=(io - jo) - 1)] = np.nan
+    k_tril = (io - jo) - 1
+    if O_bal.shape[0] - 1 + k_tril >= 0:
+        tril_r, tril_c = np.tril_indices_from(O_bal, k=k_tril)
+        O_bal[tril_r, tril_c] = np.nan
+        E_bal[tril_r, tril_c] = np.nan
 
     # raw E_bal: element-wise division of E_bal[i,j] and
     # v_bal[i]*v_bal[j]:
-    E_raw = np.divide(E_bal, bal_weights_ij)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        E_raw = np.divide(E_bal, bal_weights_ij)
 
     # let's calculate a matrix of common NaNs
     # shared between observed and expected:
-    # check if it's redundant ? (is NaNs from O_bal sufficient? )
     N_bal = np.logical_or(np.isnan(O_bal), np.isnan(E_bal))
     # fill in common nan-s with zeroes, preventing
     # NaNs during convolution:
     O_bal[N_bal] = 0.0
     E_bal[N_bal] = 0.0
     E_raw[N_bal] = 0.0  # todo: consider filtering those altogether
-    # think about usinf copyto and where functions later:
-    # https://stackoverflow.com/questions/6431973/how-to-copy-data-from-a-numpy-array-to-another
-    #
-    # we are going to accumulate all the results
-    # into a DataFrame, keeping NaNs, and other
-    # unfiltered results (even the lower triangle for now):
+
     i, j = np.indices(O_raw.shape)
-    # pack it into DataFrame to accumulate results:
     peaks_df = pd.DataFrame({"bin1_id": i.ravel() + io, "bin2_id": j.ravel() + jo, "count": O_raw.ravel()})
 
-    with np.errstate(divide="ignore", invalid="ignore"):
+    std_wp = _detect_standard_hiccups_kernels(kernels)
+    if std_wp is not None:
+        w, p = std_wp
+        needed = set(kernels.keys())
+        KO_map = _convolve_hiccups_nonneg(O_bal, w, p, 0.0, needed)
+        KE_map = _convolve_hiccups_nonneg(E_bal, w, p, 0.0, needed)
+        NN_map = _convolve_hiccups_nonneg(N_bal.astype(np.int64), w, p, 1, needed)
+    else:
+        N_int = N_bal.astype(np.int64)
+        KO_map, KE_map, NN_map = {}, {}, {}
         for kernel_name, kernel in kernels.items():
-            ###############################
-            # kernel-specific calculations:
-            ###############################
-            # kernel paramters such as width etc
-            # are taken into account implicitly ...
-            ########################################
-            # a matrix filled with the kernel-weighted sums
-            # based on a balanced observed matrix:
-            KO = convolve(O_bal, kernel, mode="constant", cval=0.0, origin=0)
-            # a matrix filled with the kernel-weighted sums
-            # based on a balanced expected matrix:
-            KE = convolve(E_bal, kernel, mode="constant", cval=0.0, origin=0)
-            # get number of NaNs in a vicinity of every
-            # pixel (kernel's nonzero footprint)
-            # based on the NaN-matrix N_bal.
-            # N_bal is shared NaNs between O_bal E_bal,
-            NN = convolve(
-                N_bal.astype(np.int64),
-                (kernel != 0).astype(np.int64),  # non-zero footprint as kernel
+            KO_map[kernel_name] = convolve(O_bal, kernel, mode="constant", cval=0.0, origin=0)
+            KE_map[kernel_name] = convolve(E_bal, kernel, mode="constant", cval=0.0, origin=0)
+            NN_map[kernel_name] = convolve(
+                N_int,
+                (kernel != 0).astype(np.int64),
                 mode="constant",
-                cval=1,  # NaNs beyond boundaries
+                cval=1,
                 origin=0,
             )
-            ######################################
-            # using cval=0 for actual data and
-            # cval=1 for NaNs matrix reduces
-            # "boundary issue" to the "number of
-            # NaNs"-issue
-            # ####################################
-            # now finally, E_raw*(KO/KE), as the
-            # locally-adjusted expected with raw counts as values:
-            local_adjustment_factor = np.divide(KO, KE)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for kernel_name in kernels:
+            local_adjustment_factor = np.divide(KO_map[kernel_name], KE_map[kernel_name])
             Ek_raw = np.multiply(E_raw, local_adjustment_factor)
 
             logging.debug(
                 f"Convolution with kernel {kernel_name} is done for tile @ {io} {jo}."
             )
-            # accumulation into single DataFrame:
-            # store locally adjusted expected for each kernel
-            # and number of NaNs in the footprint of each kernel
             peaks_df[f"la_exp.{kernel_name}.value"] = Ek_raw.ravel()
-            peaks_df[f"la_exp.{kernel_name}.nnans"] = NN.ravel()
-            # division by KE=0 has to be treated separately:
-            peaks_df[f"safe_division.{kernel_name}"] = np.isfinite(local_adjustment_factor.ravel())
-            # do all the filter/logic/masking etc on the complete DataFrame ...
+            peaks_df[f"la_exp.{kernel_name}.nnans"] = NN_map[kernel_name].ravel()
+            peaks_df[f"safe_division.{kernel_name}"] = (
+                np.isfinite(local_adjustment_factor.ravel()) & np.isfinite(Ek_raw.ravel())
+            )
 
     return peaks_df
 
@@ -780,55 +963,37 @@ def score_tile(
     region_name, tile_span_i, tile_span_j = tile_cij
     tile_start_ij = (tile_span_i[0], tile_span_j[0])
 
-    # we have to do it for every tile, because
-    # region_name is not known apriori (maybe move outside)
-    # use .loc[region, region] for symmetric cis regions to conform with expected v1.0
-    lazy_exp = LazyToeplitz(
-        expected_indexed.loc[region_name, region_name][expected_value_col].to_numpy()
-    )
+    if isinstance(expected_indexed, dict):
+        exp_1d = expected_indexed[region_name]
+    else:
+        exp_1d = expected_indexed.loc[region_name, region_name][expected_value_col].to_numpy()
+    lazy_exp = LazyToeplitz(exp_1d)
 
     # RAW observed matrix slice:
     observed = clr.matrix(balance=False)[slice(*tile_span_i), slice(*tile_span_j)]
-    # expected as a rectangular tile :
-    expected = lazy_exp[slice(*tile_span_i), slice(*tile_span_j)]
+    # expected as a rectangular tile (shifted to region-local offsets for cooler >= 0.10):
+    _exp_base = min(tile_span_i[0], tile_span_j[0])
+    expected = lazy_exp[
+        slice(tile_span_i[0] - _exp_base, tile_span_i[1] - _exp_base),
+        slice(tile_span_j[0] - _exp_base, tile_span_j[1] - _exp_base),
+    ]
     # slice of balance_weight for row-span and column-span :
     bal_weight_i = clr.bins()[slice(*tile_span_i)][clr_weight_name].to_numpy()
     bal_weight_j = clr.bins()[slice(*tile_span_j)][clr_weight_name].to_numpy()
 
-    # do the convolutions
-    result = get_adjusted_expected_tile_some_nans(
+    b1, b2, cnt, la_exp_v = _score_tile_arrays(
         origin_ij=tile_start_ij,
         observed=observed,
         expected=expected,
         bal_weights=(bal_weight_i, bal_weight_j),
         kernels=kernels,
+        max_nans_tolerated=max_nans_tolerated,
+        band_to_cover=band_to_cover,
     )
-
-    # Post-processing filters
-    # (0) keep only upper-triangle pixels:
-    upper_band = result["bin1_id"] < result["bin2_id"]
-
-    # (1) exclude pixels that connect loci further than 'band_to_cover' apart:
-    is_inside_band = result["bin1_id"] > (result["bin2_id"] - band_to_cover)
-
-    # (2) identify pixels that pass number of NaNs compliance test for ALL kernels:
-    does_comply_nans = np.all(
-        result[[f"la_exp.{k}.nnans" for k in kernels]] < max_nans_tolerated, axis=1
-    )
-
-    # (3) keep pixels without nan/infinite local adjustment factors for all kernel
-    finite_values_only = result[[f"safe_division.{k}" for k in kernels]].all(axis="columns")
-
-    # so, selecting inside band and nNaNs compliant results:
-    res_df = result[upper_band & is_inside_band & does_comply_nans & finite_values_only].reset_index(
-        drop=True
-    )
-    #
-    # so return only bare minimum: bin_ids , observed-raw counts
-    # and locally adjusted expected estimates for every kernel
-    return res_df[
-        ["bin1_id", "bin2_id", "count"] + [f"la_exp.{k}.value" for k in kernels]
-    ].astype(dtype={f"la_exp.{k}.value": "float64" for k in kernels})
+    data = {"bin1_id": b1, "bin2_id": b2, "count": cnt}
+    for k in kernels:
+        data[f"la_exp.{k}.value"] = la_exp_v[k]
+    return pd.DataFrame(data)
 
 
 def histogram_scored_pixels(
@@ -871,25 +1036,32 @@ def histogram_scored_pixels(
     """
 
     hists = {}
+    n_lbins = len(ledges) - 1
+    intervals = pd.cut(np.empty(0, dtype=np.float64), ledges).categories
+    counts_raw = scored_df[obs_raw_name].to_numpy()
+    n_pix = counts_raw.size
+    if n_pix == 0:
+        empty_idx = pd.Index([], dtype=counts_raw.dtype, name=obs_raw_name)
+        for k in kernels:
+            cols = pd.CategoricalIndex(intervals, categories=intervals, ordered=True, name=f"la_exp.{k}.value")
+            hists[k] = pd.DataFrame(np.zeros((0, n_lbins), dtype=np.int64), index=empty_idx, columns=cols)
+        return hists
+
+    uniq_counts, row_idx = np.unique(counts_raw, return_inverse=True)
+    n_rows = uniq_counts.size
+    idx = pd.Index(uniq_counts, name=obs_raw_name)
+
     for k in kernels:
-        #  we would need to generate a bunch of these histograms for all of the
-        # kernel types:
-        # needs to be lambda-binned             : scored_df["la_exp."+k+".value"]
-        # needs to be histogrammed in every bin : scored_df["obs.raw"]
-        #
-        # lambda-bin index for kernel-type "k":
-        lbins = pd.cut(scored_df[f"la_exp.{k}.value"], ledges)
-        # group scored_df by counts and lambda-bins to contructs histograms:
-        hists[k] = (
-            scored_df.groupby([obs_raw_name, lbins], dropna=False, observed=False)[
-                f"la_exp.{k}.value"
-            ]
-            .count()
-            .unstack()
-            .fillna(0)
-            .astype(np.int64)
-        )
-    # return a dict of DataFrames with a bunch of histograms:
+        la_vals = scored_df[f"la_exp.{k}.value"].to_numpy(dtype=np.float64)
+        col_idx = np.searchsorted(ledges, la_vals, side="left") - 1
+        valid = (col_idx >= 0) & (col_idx < n_lbins)
+        if valid.all():
+            flat = row_idx * n_lbins + col_idx
+        else:
+            flat = row_idx[valid] * n_lbins + col_idx[valid]
+        mat = np.bincount(flat, minlength=n_rows * n_lbins).reshape(n_rows, n_lbins).astype(np.int64, copy=False)
+        cols = pd.CategoricalIndex(intervals, categories=intervals, ordered=True, name=f"la_exp.{k}.value")
+        hists[k] = pd.DataFrame(mat, index=idx, columns=cols)
     return hists
 
 
@@ -959,13 +1131,13 @@ def determine_thresholds(gw_hist, fdr):
         #   poisson.pmf(rcs_hist.index, lambda)[::-1].cumsum()[::-1]
         # unit Poisson is a collection of 1-CDF distributions for each l-chunk
         # same dimensions as rcs_hist - matching lchunks and observed values:
-        unit_Poisson = pd.DataFrame().reindex_like(rcs_hist)
-        for lbin in rcs_hist.columns:
-            # Number of occurances in Poisson distribution for which we estimate
-            _occurances = rcs_hist.index.to_numpy()
-            unit_Poisson[lbin] = poisson.sf(_occurances, lbin.right)
-        # normalize unit-Poisson distr for the total pixel counts per lambda-bin
-        unit_Poisson = norm * unit_Poisson
+        _occurances = rcs_hist.index.to_numpy()
+        _r_edges = np.fromiter((lbin.right for lbin in rcs_hist.columns), dtype=np.float64, count=rcs_hist.shape[1])
+        unit_Poisson = pd.DataFrame(
+            poisson.sf(_occurances[:, None], _r_edges[None, :]) * norm.to_numpy()[None, :],
+            index=rcs_hist.index,
+            columns=rcs_hist.columns,
+        )
 
         # Determine the threshold by checking the value at which 'fdr_diff'
         # first turns positive. Fill NaNs with a high value, that's out of reach.
@@ -1016,19 +1188,16 @@ def extract_scored_pixels(scored_df, thresholds, ledges, obs_raw_name=observed_c
         Filtered DataFrame of pixels that satisfy thresholds.
 
     """
-    compliant_pixel_masks = []
+    counts = scored_df[obs_raw_name].to_numpy()
+    if counts.size == 0:
+        return scored_df
+    keep = np.ones(counts.size, dtype=bool)
     for kernel_name, threshold in thresholds.items():
-        # locally adjusted expected (lambda) of the scored pixels:
-        lambda_of_pixels = scored_df[f"la_exp.{kernel_name}.value"]
-        # find indices of lambda-bins where pixels belong, using exact ledges
-        lbin_idx = pd.cut(lambda_of_pixels, ledges, labels=False)
-        # extract threholds for every pixel, based on lambda-bin each of the belongs
-        threshold_of_pixels = threshold.iloc[lbin_idx]
-        compliant_pixel_masks.append(
-            scored_df[obs_raw_name].to_numpy() >= threshold_of_pixels.to_numpy()
-        )
-    # return pixels from 'scored_df' that satisfy FDR thresholds for all kernels:
-    return scored_df[np.all(compliant_pixel_masks, axis=0)]
+        la_vals = scored_df[f"la_exp.{kernel_name}.value"].to_numpy(dtype=np.float64)
+        lbin_idx = np.searchsorted(ledges, la_vals, side="left") - 1
+        thr_arr = threshold.to_numpy()
+        keep &= counts >= thr_arr[lbin_idx]
+    return scored_df[keep]
 
 
 def clustering_step(
@@ -1264,6 +1433,126 @@ def cluster_filtering_hiccups(
 
 def _compose_score_hist(tile, to_score, to_hist):
     return to_hist(to_score(tile))
+
+def _min_counts_for_raw_fdr(ledges, fdr):
+    """For each lambda-bin l with right edge r_l (matching pd.cut categories),
+    return the smallest non-negative integer c such that poisson.sf(c, r_l) <= fdr.
+    Since BH q_i >= p_i = poisson.sf(count, r_l), any integer count < min_c[l]
+    is mathematically guaranteed to fail determine_thresholds(gw_hist, fdr)."""
+    r_edges = pd.cut(np.empty(0, dtype=np.float64), ledges).categories.right.to_numpy(dtype=np.float64)
+    n_lbins = r_edges.size
+    min_c = np.empty(n_lbins, dtype=np.float64)
+    for l in range(n_lbins):
+        r_l = r_edges[l]
+        if not np.isfinite(r_l) or r_l <= 0:
+            min_c[l] = np.inf
+            continue
+        c = max(0, int(np.floor(poisson.isf(fdr, r_l))))
+        while c > 0 and poisson.sf(c - 1, r_l) <= fdr:
+            c -= 1
+        while poisson.sf(c, r_l) > fdr:
+            c += 1
+        min_c[l] = float(c)
+    return min_c, r_edges
+
+
+def _compose_score_hist_prefilter(
+    tile_cij, to_score, kernels, ledges, min_counts, r_edges, fdr, obs_raw_name=observed_count_name
+):
+    """Score one tile, build its lambda-bin histograms, and retain only the
+    tiny subset of pixels that satisfy the necessary raw-p <= fdr bound."""
+    scored_df = to_score(tile_cij)
+    hists = histogram_scored_pixels(scored_df, kernels=kernels, ledges=ledges, obs_raw_name=obs_raw_name)
+    counts = scored_df[obs_raw_name].to_numpy()
+    if counts.size == 0:
+        return hists, scored_df
+    n_lbins = len(ledges) - 1
+    is_int = np.issubdtype(counts.dtype, np.integer)
+    keep = np.ones(counts.size, dtype=bool)
+    for k in kernels:
+        la_vals = scored_df[f"la_exp.{k}.value"].to_numpy(dtype=np.float64)
+        col_idx = np.searchsorted(ledges, la_vals, side="left") - 1
+        in_bounds = (col_idx >= 0) & (col_idx < n_lbins)
+        safe_idx = np.where(in_bounds, col_idx, n_lbins - 1)
+        if is_int:
+            keep &= in_bounds & (counts >= min_counts[safe_idx])
+        else:
+            keep &= in_bounds & (poisson.sf(counts, r_edges[safe_idx]) <= fdr)
+        if not keep.any():
+            return hists, scored_df.iloc[:0]
+    return hists, scored_df.loc[keep]
+
+
+@pool_decorator
+def _scoring_histogramming_and_prefiltering_step(
+    clr,
+    expected_indexed,
+    expected_value_col,
+    clr_weight_name,
+    tiles,
+    kernels,
+    ledges,
+    max_nans_tolerated,
+    loci_separation_bins,
+    fdr,
+    nproc,
+    map_functor=map,
+):
+    """Single-pass histogramming + exact BH-FDR necessary-condition candidate retention."""
+    logging.info(f"convolving {len(tiles)} tiles (single-pass histogramming + candidate prefilter)")
+    to_score = partial(
+        score_tile,
+        clr=clr,
+        expected_indexed=expected_indexed,
+        expected_value_col=expected_value_col,
+        clr_weight_name=clr_weight_name,
+        kernels=kernels,
+        max_nans_tolerated=max_nans_tolerated,
+        band_to_cover=loci_separation_bins,
+    )
+    min_counts, r_edges = _min_counts_for_raw_fdr(ledges, fdr)
+    job = partial(
+        _compose_score_hist_prefilter,
+        to_score=to_score,
+        kernels=kernels,
+        ledges=ledges,
+        min_counts=min_counts,
+        r_edges=r_edges,
+        fdr=fdr,
+    )
+    if nproc > 1:
+        chunksize = max(1, min(4, int(np.ceil(len(tiles) / (nproc * 4)))))
+        map_kwargs = dict(chunksize=chunksize)
+    else:
+        map_kwargs = {}
+
+    results = list(map_functor(job, tiles, **map_kwargs))
+
+    def _sum_hists(hx, hy):
+        return {k: hx[k].add(hy[k], fill_value=0).fillna(0).astype(np.int64) for k in kernels}
+
+    final_hist = reduce(_sum_hists, (r[0] for r in results))
+    for k in kernels:
+        last_lambda_bin = final_hist[k].iloc[:, -1]
+        if last_lambda_bin.sum() != 0:
+            raise ValueError(
+                f"There are la_exp.{k}.value in {last_lambda_bin.name}, please check the histogram"
+            )
+        last_non_empty_lbin = final_hist[k].columns[final_hist[k].sum() > 0][-1]
+        final_hist[k] = final_hist[k].loc[:, :last_non_empty_lbin]
+        if not final_hist[k].index.is_monotonic_increasing:
+            raise ValueError(f"Histogram for {k}-kernel is not sorted")
+
+    cand_chunks = [r[1] for r in results if len(r[1]) > 0]
+    if cand_chunks:
+        candidates = pd.concat(cand_chunks, ignore_index=True)
+    else:
+        candidates = pd.DataFrame(
+            columns=["bin1_id", "bin2_id", observed_count_name]
+            + [f"la_exp.{k}.value" for k in kernels]
+        )
+    return final_hist, candidates
+
 
 @pool_decorator
 def scoring_and_histogramming_step(
@@ -1587,46 +1876,86 @@ def dots(
         )
     )
 
-    # 1. Calculate genome-wide histograms of scores.
-    time_start = time.perf_counter()
-    gw_hist = scoring_and_histogramming_step(
-        clr,
-        expected,
-        expected_value_col=expected_value_col,
-        clr_weight_name=clr_weight_name,
-        tiles=tiles,
-        kernels=kernels,
-        ledges=ledges,
-        max_nans_tolerated=max_nans_tolerated,
-        loci_separation_bins=loci_separation_bins,
-        nproc=nproc,
-    )
-    elapsed_time = time.perf_counter() - time_start
-    logging.info(f"Done building histograms in {elapsed_time:.3f} sec ...")
+    # Pre-extract 1D per-region expected arrays once (avoids pickling full expected DataFrame)
+    expected_by_region = {
+        r: expected.loc[r, r][expected_value_col].to_numpy()
+        for r in view_df["name"].unique()
+    }
 
-    # 2. Determine the FDR thresholds.
-    threshold_df, qvalues = determine_thresholds(gw_hist, lambda_bin_fdr)
-    logging.info("Determined thresholds for every lambda-bin ...")
-
-    # 3. Filter using FDR thresholds calculated in the histogramming step
+    # 1. Calculate genome-wide histograms (and retain exact BH-FDR candidates in one pass).
     time_start = time.perf_counter()
-    filtered_pixels = scoring_and_extraction_step(
-        clr,
-        expected,
-        expected_value_col=expected_value_col,
-        clr_weight_name=clr_weight_name,
-        tiles=tiles,
-        kernels=kernels,
-        ledges=ledges,
-        thresholds=threshold_df,
-        max_nans_tolerated=max_nans_tolerated,
-        loci_separation_bins=loci_separation_bins,
-        nproc=nproc,
-        bin1_id_name="bin1_id",
-        bin2_id_name="bin2_id",
-    )
-    elapsed_time = time.perf_counter() - time_start
-    logging.info(f"Done extracting enriched pixels in {elapsed_time:.3f} sec ...")
+    if lambda_bin_fdr <= 0.25:
+        gw_hist, candidate_pixels = _scoring_histogramming_and_prefiltering_step(
+            clr,
+            expected_by_region,
+            expected_value_col=expected_value_col,
+            clr_weight_name=clr_weight_name,
+            tiles=tiles,
+            kernels=kernels,
+            ledges=ledges,
+            max_nans_tolerated=max_nans_tolerated,
+            loci_separation_bins=loci_separation_bins,
+            fdr=lambda_bin_fdr,
+            nproc=nproc,
+        )
+        elapsed_time = time.perf_counter() - time_start
+        logging.info(f"Done single-pass histogramming + prefiltering in {elapsed_time:.3f} sec ...")
+
+        # 2. Determine the FDR thresholds.
+        threshold_df, qvalues = determine_thresholds(gw_hist, lambda_bin_fdr)
+        logging.info("Determined thresholds for every lambda-bin ...")
+
+        # 3. Exact final filtering on prefiltered candidates (no 2nd convolution pass needed).
+        time_start = time.perf_counter()
+        filtered_pixels = extract_scored_pixels(candidate_pixels, threshold_df, ledges)
+        if filtered_pixels.duplicated(subset=["bin1_id", "bin2_id"]).any():
+            raise ValueError(
+                "Some pixels were scored more than one time, matrix tiling procedure is not correct"
+            )
+        filtered_pixels = filtered_pixels.sort_values(by=["bin1_id", "bin2_id"]).reset_index(
+            drop=True
+        )
+        elapsed_time = time.perf_counter() - time_start
+        logging.info(f"Done extracting enriched pixels in {elapsed_time:.3f} sec ...")
+    else:
+        gw_hist = scoring_and_histogramming_step(
+            clr,
+            expected_by_region,
+            expected_value_col=expected_value_col,
+            clr_weight_name=clr_weight_name,
+            tiles=tiles,
+            kernels=kernels,
+            ledges=ledges,
+            max_nans_tolerated=max_nans_tolerated,
+            loci_separation_bins=loci_separation_bins,
+            nproc=nproc,
+        )
+        elapsed_time = time.perf_counter() - time_start
+        logging.info(f"Done building histograms in {elapsed_time:.3f} sec ...")
+
+        # 2. Determine the FDR thresholds.
+        threshold_df, qvalues = determine_thresholds(gw_hist, lambda_bin_fdr)
+        logging.info("Determined thresholds for every lambda-bin ...")
+
+        # 3. Filter using FDR thresholds calculated in the histogramming step
+        time_start = time.perf_counter()
+        filtered_pixels = scoring_and_extraction_step(
+            clr,
+            expected_by_region,
+            expected_value_col=expected_value_col,
+            clr_weight_name=clr_weight_name,
+            tiles=tiles,
+            kernels=kernels,
+            ledges=ledges,
+            thresholds=threshold_df,
+            max_nans_tolerated=max_nans_tolerated,
+            loci_separation_bins=loci_separation_bins,
+            nproc=nproc,
+            bin1_id_name="bin1_id",
+            bin2_id_name="bin2_id",
+        )
+        elapsed_time = time.perf_counter() - time_start
+        logging.info(f"Done extracting enriched pixels in {elapsed_time:.3f} sec ...")
 
     # 4. Post-processing
     logging.info(f"Begin post-processing of {len(filtered_pixels)} filtered pixels")
