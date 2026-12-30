@@ -1451,7 +1451,7 @@ def robust_gauss_filter(
     """
     if kwargs is None:
         kwargs = {}
-    ar = np.asarray(ar, dtype=float)
+    ar = np.array(ar, dtype=float, copy=True)
     mask = np.isfinite(ar)
     ar[~mask] = 0
     a = functon(ar, sigma=sigma, mode="constant", **kwargs)
